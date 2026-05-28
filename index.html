@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ZIP to GitHub Uploader</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- JSZip for unzipping files in the browser -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+</head>
+<body class="bg-gray-50 min-h-screen flex items-center justify-center p-6">
+
+    <div class="bg-white p-8 rounded-lg shadow-md max-w-md w-full">
+        <h1 class="text-2xl font-bold mb-6 text-gray-800 text-center">Upload ZIP to GitHub</h1>
+        
+        <div class="space-y-4">
+            <!-- GitHub Personal Access Token -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Personal Access Token (PAT)</label>
+                <input type="password" id="token" placeholder="ghp_..." class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                <p class="text-xs text-gray-500 mt-1">Requires 'repo' scope.</p>
+            </div>
+
+            <!-- Repository Owner/Username -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700">GitHub Username</label>
+                <input type="text" id="username" placeholder="octocat" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+            </div>
+
+            <!-- Repository Name -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Target Repository Name</label>
+                <input type="text" id="repo" placeholder="my-new-repo" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+            </div>
+
+            <!-- ZIP File Input -->
+            <div>
+                <label class="block text-sm font-medium text-gray-700">Select ZIP File</label>
+                <input type="file" id="zipFile" accept=".zip" class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
+            </div>
+
+            <!-- Action Button -->
+            <button id="uploadBtn" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 font-medium">
+                Upload and Push
+            </button>
+
+            <!-- Status Logs -->
+            <div id="status" class="hidden mt-4 p-3 rounded-md text-sm"></div>
+        </div>
+    </div>
+
+    <script>
+        const uploadBtn = document.getElementById('uploadBtn');
+        const statusDiv = document.getElementById('status');
+
+        function updateStatus(message, isError = false) {
+            statusDiv.classList.remove('hidden', 'bg-red-50', 'text-red-700', 'bg-green-50', 'text-green-700', 'bg-blue-50', 'text-blue-700');
+            if (isError) {
+                statusDiv.classList.add('bg-red-50', 'text-red-700');
+            } else if (message.includes('successfully')) {
+                statusDiv.classList.add('bg-green-50', 'text-green-700');
+            } else {
+                statusDiv.classList.add('bg-blue-50', 'text-blue-700');
+            }
+            statusDiv.textContent = message;
+        }
+
+        uploadBtn.addEventListener('click', async () => {
+            const token = document.getElementById('token').value.trim();
+            const username = document.getElementById('username').value.trim();
+            const repo = document.getElementById('repo').value.trim();
+            const fileInput = document.getElementById('zipFile');
+
+            if (!token || !username || !repo || fileInput.files.length === 0) {
+                updateStatus('Please fill in all fields and select a ZIP file.', true);
+                return;
+            }
+
+            const file = fileInput.files[0];
+            uploadBtn.disabled = true;
+            updateStatus('Reading ZIP file...');
+
+            try {
+                // 1. Unzip the file in memory
+                const zip = new JSZip();
+                const contents = await zip.loadAsync(file);
+                const filesToUpload = [];
+
+                for (const [relativePath, zipEntry] of Object.entries(contents.files)) {
+                    if (!zipEntry.dir) {
+                        const base64Content = await zipEntry.async('base64');
+                        filesToUpload.push({
+                            path: relativePath,
+                            content: base64Content
+                        });
+                    }
+                }
+
+                // 2. Check if repository exists, if not, create it
+                updateStatus('Checking/Creating repository on GitHub...');
+                let repoExists = false;
+
+                const checkRepoRes = await fetch(`https://api.github.com/repos/${username}/${repo}`, {
+                    headers: { 'Authorization': `token ${token}` }
+                });
+
+                if (checkRepoRes.status === 200) {
+                    repoExists = true;
+                } else if (checkRepoRes.status === 404) {
+                    // Create repository if it does not exist
+                    const createRepoRes = await fetch('https://api.github.com/user/repos', {
+                        method: 'POST',
+                        headers: {
+                            'Authorization': `token ${token}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({
+                            name: repo,
+                            private: false, // Set to true if you want a private repo
+                            auto_init: true // Initializes with a README to create the main branch
+                        })
+                    });
+
+                    if (!createRepoRes.ok) {
+                        const errorData = await createRepoRes.json();
+                        throw new Error(`Failed to create repository: ${errorData.message}`);
+                    }
+                } else {
+                    throw new Error('Unauthorized or invalid token.');
+                }
+
+                // 3. Upload files to the repository
+                updateStatus(`Uploading ${filesToUpload.length} files...`);
+
+                for (const item of filesToUpload) {
+                    updateStatus(`Uploading: ${item.path}`);
+                    
+                    // Simple put request for each file.
+                    // Note: In production, sequential calls are slow. Consider parallelizing with caution regarding rate limits.
+                    const uploadRes = await fetch(`https://api.github.com/repos/${username}/${repo}/contents/${item.path}`, {
+                        method: 'PUT',
+                        headers: {
+                            'Authorization': `token ${token}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify({
+                            message: `Add ${item.path} via Zip Uploader`,
+                            content: item.content
+                        })
+                    });
+
+                    if (!uploadRes.ok) {
+                        const err = await uploadRes.json();
+                        // Ignore if the file already exists and is identical, or handle error
+                        console.error(`Error uploading ${item.path}:`, err);
+                    }
+                }
+
+                updateStatus('Repository uploaded successfully!');
+
+            } catch (error) {
+                console.error(error);
+                updateStatus(`Error: ${error.message}`, true);
+            } finally {
+                uploadBtn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>
