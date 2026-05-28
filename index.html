@@ -4,9 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ZIP to GitHub Uploader</title>
-    <!-- Tailwind CSS for styling -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- JSZip for unzipping files in the browser -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 </head>
 <body class="bg-gray-50 min-h-screen flex items-center justify-center p-6">
@@ -15,38 +13,38 @@
         <h1 class="text-2xl font-bold mb-6 text-gray-800 text-center">Upload ZIP to GitHub</h1>
         
         <div class="space-y-4">
-            <!-- GitHub Personal Access Token -->
+            <!-- GitHub Fine-Grained Token -->
             <div>
-                <label class="block text-sm font-medium text-gray-700">Personal Access Token (PAT)</label>
-                <input type="password" id="token" placeholder="ghp_..." class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
-                <p class="text-xs text-gray-500 mt-1">Requires 'repo' scope.</p>
+                <label class="block text-sm font-medium text-gray-700">Fine-Grained Token</label>
+                <input type="password" id="token" placeholder="github_pat_..." class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
+                <p class="text-xs text-gray-500 mt-1">Requires "Contents" (Read & Write) permissions.</p>
             </div>
 
-            <!-- Repository Owner/Username -->
+            <!-- GitHub Username -->
             <div>
                 <label class="block text-sm font-medium text-gray-700">GitHub Username</label>
-                <input type="text" id="username" placeholder="octocat" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                <input type="text" id="username" placeholder="your-username" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
             </div>
 
             <!-- Repository Name -->
             <div>
                 <label class="block text-sm font-medium text-gray-700">Target Repository Name</label>
-                <input type="text" id="repo" placeholder="my-new-repo" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm">
+                <input type="text" id="repo" placeholder="manually-created-repo" class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm">
             </div>
 
             <!-- ZIP File Input -->
             <div>
                 <label class="block text-sm font-medium text-gray-700">Select ZIP File</label>
-                <input type="file" id="zipFile" accept=".zip" class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
+                <input type="file" id="zipFile" accept=".zip" class="mt-1 block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-md file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100">
             </div>
 
             <!-- Action Button -->
-            <button id="uploadBtn" class="w-full bg-indigo-600 text-white py-2 px-4 rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 font-medium">
+            <button id="uploadBtn" class="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 font-medium">
                 Upload and Push
             </button>
 
             <!-- Status Logs -->
-            <div id="status" class="hidden mt-4 p-3 rounded-md text-sm"></div>
+            <div id="status" class="hidden mt-4 p-3 rounded-md text-sm whitespace-pre-wrap break-words"></div>
         </div>
     </div>
 
@@ -88,6 +86,7 @@
                 const filesToUpload = [];
 
                 for (const [relativePath, zipEntry] of Object.entries(contents.files)) {
+                    // Skip directories
                     if (!zipEntry.dir) {
                         const base64Content = await zipEntry.async('base64');
                         filesToUpload.push({
@@ -97,37 +96,26 @@
                     }
                 }
 
-                // 2. Check if repository exists, if not, create it
-                updateStatus('Checking/Creating repository on GitHub...');
-                let repoExists = false;
+                if (filesToUpload.length === 0) {
+                    throw new Error('The ZIP file appears to be empty.');
+                }
 
+                updateStatus(`Found ${filesToUpload.length} files. Verifying repository access...`);
+
+                // 2. Verify Repository Access
                 const checkRepoRes = await fetch(`https://api.github.com/repos/${username}/${repo}`, {
-                    headers: { 'Authorization': `token ${token}` }
+                    headers: { 
+                        'Authorization': `Bearer ${token}`,
+                        'Accept': 'application/vnd.github+json'
+                    }
                 });
 
-                if (checkRepoRes.status === 200) {
-                    repoExists = true;
-                } else if (checkRepoRes.status === 404) {
-                    // Create repository if it does not exist
-                    const createRepoRes = await fetch('https://api.github.com/user/repos', {
-                        method: 'POST',
-                        headers: {
-                            'Authorization': `token ${token}`,
-                            'Content-Type': 'application/json'
-                        },
-                        body: JSON.stringify({
-                            name: repo,
-                            private: false, // Set to true if you want a private repo
-                            auto_init: true // Initializes with a README to create the main branch
-                        })
-                    });
-
-                    if (!createRepoRes.ok) {
-                        const errorData = await createRepoRes.json();
-                        throw new Error(`Failed to create repository: ${errorData.message}`);
-                    }
-                } else {
-                    throw new Error('Unauthorized or invalid token.');
+                if (checkRepoRes.status === 404) {
+                    throw new Error(`Repository "${repo}" not found under user "${username}". Please ensure the repository is created and your token has access to it.`);
+                } else if (checkRepoRes.status === 401) {
+                    throw new Error('Invalid token or unauthorized access. Please check your Personal Access Token.');
+                } else if (!checkRepoRes.ok) {
+                    throw new Error(`Failed to access repository: Status ${checkRepoRes.status}`);
                 }
 
                 // 3. Upload files to the repository
@@ -136,13 +124,12 @@
                 for (const item of filesToUpload) {
                     updateStatus(`Uploading: ${item.path}`);
                     
-                    // Simple put request for each file.
-                    // Note: In production, sequential calls are slow. Consider parallelizing with caution regarding rate limits.
                     const uploadRes = await fetch(`https://api.github.com/repos/${username}/${repo}/contents/${item.path}`, {
                         method: 'PUT',
                         headers: {
-                            'Authorization': `token ${token}`,
-                            'Content-Type': 'application/json'
+                            'Authorization': `Bearer ${token}`,
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/vnd.github+json'
                         },
                         body: JSON.stringify({
                             message: `Add ${item.path} via Zip Uploader`,
@@ -151,13 +138,13 @@
                     });
 
                     if (!uploadRes.ok) {
-                        const err = await uploadRes.json();
-                        // Ignore if the file already exists and is identical, or handle error
-                        console.error(`Error uploading ${item.path}:`, err);
+                        const errorData = await uploadRes.json();
+                        // Throwing here halts the loop and shows the specific API error
+                        throw new Error(`Failed to upload "${item.path}". \nGitHub API Error: ${errorData.message}`);
                     }
                 }
 
-                updateStatus('Repository uploaded successfully!');
+                updateStatus(`All ${filesToUpload.length} files uploaded successfully!`);
 
             } catch (error) {
                 console.error(error);
